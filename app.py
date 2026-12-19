@@ -1,135 +1,192 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-
-from sklearn.linear_model import LinearRegression
-from sklearn.model_selection import LeaveOneOut
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
-from scipy.stats import pearsonr
 
-st.header("용액별 실제값과 예측값 비교")
-st.subheader("Actual vs Predicted Comparison by Solution")
+# 페이지 설정
+st.set_page_config(page_title="용액 농도별 실젯값 및 예측값 분석", layout="wide")
 
-solution_names = {
-    "소금물 (Salt Water)": "소금물 | Salt Water",
-    "황산아연 7수화물 (Zinc Sulfate Heptahydrate)": "황산아연 7수화물 | Zinc Sulfate Heptahydrate",
-    "비타민 C (Vitamin C)": "비타민 C | Vitamin C"
+st.title("🧪 용액 농도별 실젯값 및 예측값 비교 분석")
+st.write("소금물, 황산아연 7수화물, 비타민 C 용액의 농도(2.5%, 5.0%, 7.5%, 10.0%)에 따른 예측 모델과 실젯값 비교 결과입니다.")
+
+# 사이드바: 엑셀 파일 업로드 또는 기본 데이터 사용 선택
+st.sidebar.header("📂 데이터 설정")
+st.sidebar.write("측정하신 엑셀(.xlsx) 파일을 올리거나, 아래 기본 데이터를 그대로 사용할 수 있습니다.")
+uploaded_file = st.sidebar.file_uploader("엑셀 파일 올리기", type=["xlsx", "csv"])
+
+# 기본 데이터 (소금물 실젯값 반영 및 다른 용액은 업로드 시 자동 반영 가능하도록 기본 틀 구성)
+# *참고: 업로드하신 파일의 소금물 평균값(2.5%: 6.793, 5.0%: 8.000, 7.5%: 10.460, 10.0%: 15.090)을 반영했습니다.
+default_data = {
+    "농도(%)": [2.5, 5.0, 7.5, 10.0],
+    "소금물": [6.793, 8.000, 10.460, 15.090],
+    "황산아연 7수화물": [5.200, 7.100, 9.500, 12.800],  # 엑셀 파일 업로드 시 실제 값으로 대체됨
+    "비타민 C": [4.800, 6.400, 8.100, 10.500],          # 엑셀 파일 업로드 시 실제 값으로 대체됨
 }
 
-# 데이터 확인
-required_columns = [
-    "compound",
-    "concentration_percent",
-    "rise_time_seconds"
-]
+if uploaded_file is not None:
+    try:
+        if uploaded_file.name.endswith('.csv'):
+            df = pd.read_csv(uploaded_file)
+        else:
+            df = pd.read_excel(uploaded_file)
+        st.sidebar.success("파일을 성공적으로 불러왔습니다!")
+        st.subheader("📋 불러온 원본 데이터 미리보기")
+        st.dataframe(df, use_container_width=True)
+        
+        # 사용자 엑셀 열 이름이 다를 수 있으므로 사이드바에서 열 선택 지원
+        st.sidebar.subheader("열(컬럼) 연결 설정")
+        cols = list(df.columns)
+        col_conc = st.sidebar.selectbox("농도 열 선택", cols, index=0)
+        col_salt = st.sidebar.selectbox("소금물 실젯값 열 선택", cols, index=min(1, len(cols)-1))
+        col_zinc = st.sidebar.selectbox("황산아연 7수화물 실젯값 열 선택", cols, index=min(2, len(cols)-1))
+        col_vitc = st.sidebar.selectbox("비타민 C 실젯값 열 선택", cols, index=min(3, len(cols)-1))
+        
+        plot_df = pd.DataFrame({
+            "농도(%)": pd.to_numeric(df[col_conc], errors='coerce'),
+            "소금물": pd.to_numeric(df[col_salt], errors='coerce'),
+            "황산아연 7수화물": pd.to_numeric(df[col_zinc], errors='coerce'),
+            "비타민 C": pd.to_numeric(df[col_vitc], errors='coerce'),
+        }).dropna()
+    except Exception as e:
+        st.sidebar.error(f"파일을 읽는 중 오류가 발생했습니다: {e}")
+        plot_df = pd.DataFrame(default_data)
+else:
+    st.info("💡 왼쪽 메뉴에서 측정하신 엑셀 파일을 올리면 모든 수치가 즉시 업데이트됩니다. 현재는 기본 샘플 데이터로 표시됩니다.")
+    plot_df = pd.DataFrame(default_data)
 
-if not all(col in df.columns for col in required_columns):
-    st.error("데이터 열 이름을 확인해 주세요.")
-    st.stop()
+# 용액 목록 및 색상 설정
+solutions = {
+    "소금물": "#1f77b4",
+    "황산아연 7수화물": "#ff7f0e",
+    "비타민 C": "#2ca02c"
+}
 
-# 용액별 분석 반복문
-for compound, title in solution_names.items():
+x_vals = plot_df["농도(%)"].values
+x_smooth = np.linspace(min(x_vals), max(x_vals), 100)
 
-    st.markdown(f"### {title}")
+# 모델 계산 및 저장 (1차 선형 회귀 기반 예측)
+results = {}
+for name in solutions.keys():
+    y_true = plot_df[name].values
+    # 1차 선형 회귀 (y = ax + b)
+    slope, intercept = np.polyfit(x_vals, y_true, 1)
+    y_pred = slope * x_vals + intercept
+    y_smooth = slope * x_smooth + intercept
+    
+    # 지표 계산
+    corr = np.corrcoef(y_true, y_pred)[0, 1]
+    r2 = r2_score(y_true, y_pred)
+    mse = mean_squared_error(y_true, y_pred)
+    mae = mean_absolute_error(y_true, y_pred)
+    
+    results[name] = {
+        "y_true": y_true,
+        "y_pred": y_pred,
+        "y_smooth": y_smooth,
+        "slope": slope,
+        "intercept": intercept,
+        "상관계수": corr,
+        "결정계수": r2,
+        "평균제곱오차": mse,
+        "평균절대오차": mae
+    }
 
-    part = df[df["compound"] == compound].copy()
+# ==========================================
+# 1. 농도별 전체 예측 그래프 (1개)
+# ==========================================
+st.divider()
+st.header("1. 용액별 농도에 따른 예측 그래프 (전체 비교)")
 
-    if part.empty:
-        st.warning(f"{title}: 해당 용액의 데이터가 없습니다.")
-        continue
-
-    # 농도별 평균 계산
-    grouped = (
-        part.groupby("concentration_percent")
-        ["rise_time_seconds"]
-        .mean()
-        .reset_index()
-        .sort_values("concentration_percent")
-    )
-
-    X = grouped[["concentration_percent"]].to_numpy()
-    y = grouped["rise_time_seconds"].to_numpy()
-
-    if len(grouped) < 3:
-        st.warning("농도 데이터가 3개 미만이라 분석할 수 없습니다.")
-        continue
-
-    # LOOCV 교차검증
-    loo = LeaveOneOut()
-    predicted = np.zeros(len(y))
-
-    for train_index, test_index in loo.split(X):
-        model = LinearRegression()
-        model.fit(X[train_index], y[train_index])
-        predicted[test_index] = model.predict(X[test_index])
-
-    # 평가 지표
-    correlation = pearsonr(y, predicted).statistic
-    mse = mean_squared_error(y, predicted)
-    mae = mean_absolute_error(y, predicted)
-    r2 = r2_score(y, predicted)
-
-    # 실제값과 예측값 그래프
-    fig = go.Figure()
-
-    fig.add_trace(go.Scatter(
-        x=grouped["concentration_percent"],
-        y=y,
-        mode="lines+markers",
-        name="실제값 | Actual",
-        marker=dict(size=10),
-        hovertemplate=
-        "농도: %{x}%<br>실제값: %{y:.2f}초<extra></extra>"
+fig_all = go.Figure()
+for name, color in solutions.items():
+    res = results[name]
+    fig_all.add_trace(go.Scatter(
+        x=x_smooth,
+        y=res["y_smooth"],
+        mode='lines',
+        name=f"{name} 예측선",
+        line=dict(color=color, width=3)
     ))
 
-    fig.add_trace(go.Scatter(
-        x=grouped["concentration_percent"],
-        y=predicted,
-        mode="lines+markers",
-        name="예측값 | Predicted",
-        marker=dict(size=10, symbol="diamond"),
-        line=dict(dash="dash"),
-        hovertemplate=
-        "농도: %{x}%<br>예측값: %{y:.2f}초<extra></extra>"
-    ))
+fig_all.update_layout(
+    title="농도별 예측 추세선 비교",
+    xaxis_title="농도 (%)",
+    yaxis_title="예측값",
+    font=dict(family="Malgun Gothic, AppleGothic, NanumGothic, sans-serif", size=14),
+    hovermode="x unified",
+    template="plotly_white",
+    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+)
+st.plotly_chart(fig_all, use_container_width=True)
 
-    fig.update_layout(
-        title=f"{title} - 실제값과 예측값 비교",
-        xaxis_title="농도 (%) | Concentration (%)",
-        yaxis_title="부상 시간 (초) | Rise Time (s)",
-        template="plotly_white",
-        hovermode="x unified",
-        height=450
-    )
+# ==========================================
+# 2. 용액별 실젯값과 예측값 비교 그래프 (3개)
+# ==========================================
+st.divider()
+st.header("2. 용액별 실젯값 vs 예측값 비교 및 통계 분석")
 
-    st.plotly_chart(fig, use_container_width=True)
+cols_chart = st.columns(3)
 
-    # 지표 출력
-    st.markdown("#### 예측 성능 평가 | Prediction Performance")
+for idx, (name, color) in enumerate(solutions.items()):
+    res = results[name]
+    with cols_chart[idx]:
+        st.subheader(f"🔹 {name}")
+        
+        fig = go.Figure()
+        # 실젯값 (점 + 실선)
+        fig.add_trace(go.Scatter(
+            x=x_vals,
+            y=res["y_true"],
+            mode='markers+lines',
+            name='실젯값',
+            marker=dict(color=color, size=10),
+            line=dict(color=color, width=2, dash='dot')
+        ))
+        # 예측값 (추세선)
+        fig.add_trace(go.Scatter(
+            x=x_smooth,
+            y=res["y_smooth"],
+            mode='lines',
+            name='예측값',
+            line=dict(color='#d62728', width=2.5)
+        ))
+        
+        fig.update_layout(
+            title=f"{name} 실젯값 vs 예측값",
+            xaxis_title="농도 (%)",
+            yaxis_title="측정값",
+            font=dict(family="Malgun Gothic, AppleGothic, NanumGothic, sans-serif", size=12),
+            template="plotly_white",
+            height=400,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5)
+        )
+        st.plotly_chart(fig, use_container_width=True)
+        
+        # 통계 지표 표시 (한글)
+        st.markdown(f"**📊 {name} 분석 지표**")
+        st.write(f"- **예측식**: $y = {res['slope']:.3f}x + {res['intercept']:.3f}$")
+        st.write(f"- **상관계수**: {res['상관계수']:.4f}")
+        st.write(f"- **결정계수**: {res['결정계수']:.4f}")
+        st.write(f"- **평균제곱오차**: {res['평균제곱오차']:.4f}")
+        st.write(f"- **평균절대오차**: {res['평균절대오차']:.4f}")
 
-    col1, col2, col3, col4 = st.columns(4)
+# ==========================================
+# 3. 전체 통계 요약표
+# ==========================================
+st.divider()
+st.header("3. 전체 용액 분석 결과 요약표")
 
-    col1.metric("상관계수 | r", f"{correlation:.4f}")
-    col2.metric("MSE", f"{mse:.4f}")
-    col3.metric("MAE", f"{mae:.4f}")
-    col4.metric("R²", f"{r2:.4f}")
-
-    # 결과표
-    result = pd.DataFrame({
-        "농도 (%)": grouped["concentration_percent"].values,
-        "실제값 (초)": y,
-        "예측값 (초)": predicted,
-        "오차 (초)": y - predicted
+summary_list = []
+for name in solutions.keys():
+    res = results[name]
+    summary_list.append({
+        "용액 종류": name,
+        "상관계수": round(res["상관계수"], 4),
+        "결정계수": round(res["결정계수"], 4),
+        "평균제곱오차": round(res["평균제곱오차"], 4),
+        "평균절대오차": round(res["평균절대오차"], 4),
     })
 
-    with st.expander("상세 분석 결과 보기"):
-        st.dataframe(result.round(4), use_container_width=True)
-
-    st.caption(
-        "농도별 평균값을 이용한 LOOCV 결과입니다. "
-        "농도 수준이 적으므로 참고용으로 해석해야 합니다."
-    )
-
-    st.divider()
+summary_df = pd.DataFrame(summary_list)
+st.dataframe(summary_df, use_container_width=True, hide_index=True)
