@@ -1,253 +1,158 @@
 
+# ==========================================
+# 용액별 실제값 vs 예측값 비교 분석
+# Actual vs Predicted Comparison
+# ==========================================
+
 import streamlit as st
 import pandas as pd
 import numpy as np
-import plotly.express as px
 import plotly.graph_objects as go
-import statsmodels.formula.api as smf
 
-st.set_page_config(
-    page_title="카탈레이스 효소 활성 분석",
-    page_icon="🧪",
-    layout="wide"
-)
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import LeaveOneOut
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+from scipy.stats import pearsonr
 
-st.title("🧪 카탈레이스 효소 활성 회귀 분석")
-st.title("Catalase Enzyme Activity Regression Analysis")
+st.header("용액별 실제값과 예측값 비교")
+st.subheader("Actual vs Predicted Comparison by Solution")
 
-st.write("실제 실험 측정값을 이용한 농도별 효소 반응 시간 분석")
-st.write("Regression analysis using actual experimental measurements")
-
-# ==================================
-# 1. 실제 실험 데이터
-# ==================================
-
-raw_data = {
-    "황산아연 7수화물": {
-        2.5: [3.39, 3.45, 3.59],
-        5.0: [3.68, 4.03, 3.73],
-        7.5: [4.83, 4.45, 3.96],
-        10.0: [4.09, 5.48, 5.79]
-    },
-    "비타민 C": {
-        2.5: [4.91, 3.96, 3.54],
-        5.0: [5.29, 5.14, 5.19],
-        7.5: [10.44, 8.76, 9.13],
-        10.0: [17.15, 13.94, 14.23]
-    },
-    "소금물": {
-        2.5: [6.56, 6.33, 7.49],
-        5.0: [7.18, 9.33, 7.49],
-        7.5: [9.88, 11.86, 9.64],
-        10.0: [16.91, 14.38, 13.98]
-    },
-    "증류수(대조군)": {
-        0.0: [2.83, 1.73, 2.88]
-    }
+solution_names = {
+    "소금물 (Salt Water)": "소금물 | Salt Water",
+    "황산아연 7수화물 (Zinc Sulfate Heptahydrate)":
+        "황산아연 7수화물 | Zinc Sulfate Heptahydrate",
+    "비타민 C (Vitamin C)": "비타민 C | Vitamin C"
 }
 
-records = []
+for compound, title in solution_names.items():
 
-for compound, concentrations in raw_data.items():
-    for concentration, times in concentrations.items():
-        for i, time in enumerate(times):
-            records.append({
-                "compound": compound,
-                "concentration": concentration,
-                "rise_time": time,
-                "replicate": i + 1
-            })
+    st.markdown(f"### {title}")
 
-df = pd.DataFrame(records)
+    # 해당 용액 데이터만 선택
+    part = df[df["compound"] == compound].copy()
 
-# ==================================
-# 2. 제목 및 실험 데이터
-# ==================================
-
-st.header("1. 실제 실험 데이터 | Experimental Data")
-
-st.dataframe(
-    df.rename(columns={
-        "compound": "물질 | Compound",
-        "concentration": "농도 | Concentration (%)",
-        "rise_time": "측정 시간 | Measured Time",
-        "replicate": "반복 | Replicate"
-    }),
-    use_container_width=True
-)
-
-# ==================================
-# 3. 평균 및 표준편차
-# ==================================
-
-summary = df.groupby(
-    ["compound", "concentration"]
-).agg(
-    mean_time=("rise_time", "mean"),
-    std_time=("rise_time", "std"),
-    count=("rise_time", "count")
-).reset_index()
-
-st.header("2. 평균 측정 시간 | Mean Measurement Time")
-
-st.dataframe(
-    summary.rename(columns={
-        "compound": "물질 | Compound",
-        "concentration": "농도 | Concentration (%)",
-        "mean_time": "평균 시간 | Mean Time",
-        "std_time": "표준편차 | Standard Deviation",
-        "count": "측정 횟수 | Count"
-    }).round(3),
-    use_container_width=True
-)
-
-# ==================================
-# 4. 농도별 평균 시간 그래프
-# ==================================
-
-st.header("3. 농도에 따른 부상 시간 변화")
-st.subheader("Rise Time by Concentration")
-
-plot_data = summary[
-    summary["compound"] != "증류수(대조군)"
-].copy()
-
-fig = px.line(
-    plot_data,
-    x="concentration",
-    y="mean_time",
-    color="compound",
-    markers=True,
-    error_y="std_time",
-    title="농도별 평균 부상 시간 | Mean Rise Time by Concentration",
-    labels={
-        "concentration": "농도 (%) | Concentration (%)",
-        "mean_time": "평균 측정 시간 | Mean Time",
-        "compound": "물질 | Compound"
-    },
-    color_discrete_sequence=[
-        "#2878B5",
-        "#F28E2B",
-        "#2CA02C"
-    ]
-)
-
-fig.update_traces(
-    hovertemplate=
-    "<b>%{fullData.name}</b><br>" +
-    "농도 | Concentration: %{x}%<br>" +
-    "평균 시간 | Mean time: %{y:.2f}<br>" +
-    "<extra></extra>"
-)
-
-fig.update_layout(
-    template="plotly_white",
-    hovermode="closest",
-    legend_title_text="물질 | Compound"
-)
-
-st.plotly_chart(fig, use_container_width=True)
-
-# ==================================
-# 5. 회귀 분석
-# ==================================
-
-st.header("4. 회귀 분석 | Regression Analysis")
-
-# 농도와 물질 종류의 관계 분석
-model = smf.ols(
-    "rise_time ~ C(compound) * concentration",
-    data=df
-).fit()
-
-col1, col2, col3 = st.columns(3)
-
-col1.metric(
-    "결정계수 | R-squared",
-    f"{model.rsquared:.4f}"
-)
-
-col2.metric(
-    "수정 결정계수 | Adjusted R²",
-    f"{model.rsquared_adj:.4f}"
-)
-
-col3.metric(
-    "RMSE",
-    f"{np.sqrt(model.mse_resid):.4f}"
-)
-
-with st.expander("회귀 분석 상세 결과 보기 | Regression Details"):
-    st.text(model.summary().as_text())
-
-# ==================================
-# 6. 실제값과 예측값 비교
-# ==================================
-
-st.header("5. 실제 측정값과 예측값 비교")
-st.subheader("Measured vs Predicted Values")
-
-df["predicted"] = model.predict(df)
-
-fig2 = px.scatter(
-    df,
-    x="rise_time",
-    y="predicted",
-    color="compound",
-    hover_data={
-        "concentration": True,
-        "replicate": True,
-        "rise_time": ":.2f",
-        "predicted": ":.2f"
-    },
-    labels={
-        "rise_time": "실제 측정값 | Actual Value",
-        "predicted": "회귀 예측값 | Predicted Value",
-        "compound": "물질 | Compound",
-        "concentration": "농도 (%)",
-        "replicate": "반복 횟수"
-    },
-    title="실제값과 회귀 예측값 비교"
-)
-
-minimum = min(df["rise_time"].min(), df["predicted"].min())
-maximum = max(df["rise_time"].max(), df["predicted"].max())
-
-fig2.add_trace(
-    go.Scatter(
-        x=[minimum, maximum],
-        y=[minimum, maximum],
-        mode="lines",
-        name="이상적인 예측선 | Ideal Prediction",
-        line=dict(dash="dash")
+    # 농도별 평균값 계산
+    grouped = (
+        part.groupby("concentration_percent")
+        ["rise_time_seconds"]
+        .mean()
+        .reset_index()
+        .sort_values("concentration_percent")
     )
-)
 
-fig2.update_layout(
-    template="plotly_white",
-    hovermode="closest"
-)
+    X = grouped[["concentration_percent"]].values
+    y = grouped["rise_time_seconds"].values
 
-st.plotly_chart(fig2, use_container_width=True)
+    if len(grouped) < 3:
+        st.warning("예측 분석을 위한 농도 데이터가 부족합니다.")
+        continue
 
-# ==================================
-# 7. 분석 해석
-# ==================================
+    # ----------------------------------
+    # Leave-One-Concentration-Out 교차검증
+    # ----------------------------------
 
-st.header("6. 실험 결과 해석 | Interpretation")
+    loo = LeaveOneOut()
+    predicted = np.zeros(len(y))
 
-st.write("""
-- 결정계수(R²): 회귀 모델이 측정값의 변동을 얼마나 설명하는지 나타냅니다.
-- RMSE: 실제 측정값과 회귀 예측값 사이의 오차 크기를 나타냅니다.
-- 농도별 그래프: 농도 변화에 따라 측정 시간이 어떻게 달라지는지 비교합니다.
-""")
+    for train_index, test_index in loo.split(X):
 
-st.warning("""
-이 분석은 농도와 물질 종류에 따른 측정 시간의 관계를 분석합니다.
-측정 시간이 길어졌다고 해서 효소 자체가 직접 저해되었다고
-확정할 수는 없습니다.
-""")
+        X_train = X[train_index]
+        X_test = X[test_index]
 
-st.caption(
-    "분석 자료: 사용자가 제공한 과학융합탐구 실험 기록표"
-)
+        y_train = y[train_index]
+
+        model = LinearRegression()
+        model.fit(X_train, y_train)
+
+        predicted[test_index] = model.predict(X_test)
+
+    # ----------------------------------
+    # 평가 지표 계산
+    # ----------------------------------
+
+    correlation = pearsonr(y, predicted).statistic
+    mse = mean_squared_error(y, predicted)
+    mae = mean_absolute_error(y, predicted)
+    r2 = r2_score(y, predicted)
+
+    # ----------------------------------
+    # 실제값과 예측값 비교 그래프
+    # ----------------------------------
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Scatter(
+        x=grouped["concentration_percent"],
+        y=y,
+        mode="lines+markers",
+        name="실제값 | Actual",
+        marker=dict(size=10),
+        hovertemplate=
+        "농도 | Concentration: %{x}%<br>" +
+        "실제 부상 시간 | Actual: %{y:.2f}초" +
+        "<extra></extra>"
+    ))
+
+    fig.add_trace(go.Scatter(
+        x=grouped["concentration_percent"],
+        y=predicted,
+        mode="lines+markers",
+        name="예측값 | Predicted",
+        marker=dict(size=10, symbol="diamond"),
+        line=dict(dash="dash"),
+        hovertemplate=
+        "농도 | Concentration: %{x}%<br>" +
+        "예측 부상 시간 | Predicted: %{y:.2f}초" +
+        "<extra></extra>"
+    ))
+
+    fig.update_layout(
+        title=f"{title} - 실제값과 예측값 비교",
+        xaxis_title="농도 (%) | Concentration (%)",
+        yaxis_title="부상 시간 (초) | Rise Time (s)",
+        template="plotly_white",
+        hovermode="x unified",
+        height=450,
+        legend_title="데이터 종류 | Data Type"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    # ----------------------------------
+    # 평가 지표 출력
+    # ----------------------------------
+
+    st.markdown("#### 예측 성능 평가 | Prediction Performance")
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric("상관계수 | Correlation (r)", f"{correlation:.4f}")
+    col2.metric("MSE", f"{mse:.4f}")
+    col3.metric("MAE", f"{mae:.4f}")
+    col4.metric("R²", f"{r2:.4f}")
+
+    # ----------------------------------
+    # 실제값과 예측값 표
+    # ----------------------------------
+
+    result = pd.DataFrame({
+        "농도 (%) | Concentration (%)":
+            grouped["concentration_percent"].values,
+        "실제값 (초) | Actual (s)": y,
+        "예측값 (초) | Predicted (s)": predicted,
+        "오차 (초) | Error (s)": y - predicted
+    })
+
+    with st.expander("농도별 실제값 및 예측값 상세 확인"):
+        st.dataframe(
+            result.round(4),
+            use_container_width=True
+        )
+
+    st.caption(
+        "※ 평가는 농도별 평균값 4개를 이용한 LOOCV 결과입니다. "
+        "농도 수준이 적으므로 지표를 일반적인 예측 성능으로 "
+        "확정해서 해석하지 마세요."
+    )
+
+    st.divider()
